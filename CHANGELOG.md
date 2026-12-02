@@ -18,6 +18,21 @@
 
 ## Version 7.2
 
+### Version 7.2.2 - 2026-12-01
+
+#### Changed
+-   Updated underlying Rust API to 7.2.5.
+
+#### Fixed
+-   Supported fail-back with OAuth.
+-   Prevented fail-back from re-enabling auto-discovery.
+-   Prevented distributed operations from proceeding before rank URLs have been
+    established.
+-   Properly reported bulk ingest initialization errors when confirming target
+    table.
+
+
+
 ### Version 7.2.1 - 2026-11-24
 
 #### Added
