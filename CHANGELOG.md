@@ -18,6 +18,20 @@
 
 ## Version 7.2
 
+### Version 7.2.3 - 2026-12-17
+
+#### Fixed
+-   A connection behind a load balancer could have its requests sent to
+    different servers, where the SQL `#name` temp tables it had made did not
+    exist.  Every connection now sends a `ksessionid` header with a value of
+    its own, by which a load balancer keyed on that header keeps the
+    connection's requests on one server.
+
+#### Notes
+-   The documented default of `kinetica.max_retries` is now 3, which is what
+    a connection that never set it has always used.
+
+
 ### Version 7.2.2 - 2026-12-01
 
 #### Changed
@@ -30,7 +44,6 @@
     established.
 -   Properly reported bulk ingest initialization errors when confirming target
     table.
-
 
 
 ### Version 7.2.1 - 2026-11-24

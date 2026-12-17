@@ -21,3 +21,8 @@ rust/generated/
 **/__pycache__/
 .doit.db*
 validation-report*.xml
+# An IDE's record of having opened the checkout, which is about one machine
+/.project
+/.pydevproject
+/.classpath
+/.settings/

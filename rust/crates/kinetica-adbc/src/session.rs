@@ -25,6 +25,17 @@ use crate::ingest;
 use crate::lookup;
 use crate::runtime;
 
+/// The header a load balancer in front of Kinetica keys on to keep a
+/// connection's requests on one server. Sent on every request with a value
+/// of the connection's own, because the server session, and the SQL `#name`
+/// temp tables it owns, exist only on the server that opened it.
+pub(crate) const AFFINITY_HEADER: &str = "ksessionid";
+
+/// @return A value for `AFFINITY_HEADER` that no other connection sends
+pub(crate) fn affinity_value() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
 /// What a connection talks to the server through, shared by everything that
 /// does so on its behalf: its statements, the readers they hand out, and the
 /// closures that fetch later pages.
