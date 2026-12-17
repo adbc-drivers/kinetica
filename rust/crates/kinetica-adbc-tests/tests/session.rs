@@ -20,11 +20,19 @@
 //! Each test names its tables after a suffix of its own, so they do not
 //! collide with each other or with anything else using the server.
 
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::{Arc, Mutex};
+
 use adbc_core::options::{OptionDatabase, OptionValue};
 use adbc_core::sync::{Connection, Database, Driver, Statement};
 use adbc_driver_kinetica::KineticaDriver;
 use arrow_array::Array;
 use kinetica_adbc_tests::{clear_session_tables, drop_session, session_tables, unique_suffix};
+
+/// The header a load balancer keys on to keep a connection on one server.
+const AFFINITY_HEADER: &str = "ksessionid";
 
 /// Opens a connection, with any extra database options the caller needs.
 /// @return A connection to the instance under test
@@ -57,6 +65,161 @@ where
 /// @return A connection with a session of its own
 fn connect() -> adbc_driver_kinetica::KineticaConnection {
     connect_with([])
+}
+
+/// Opens a connection to the given URL rather than the instance's own, with
+/// the instance's login.
+/// @return A connection through that URL
+fn connect_through(url: &str) -> adbc_driver_kinetica::KineticaConnection {
+    let kinetica_adbc_tests::Login { user, password, .. } = kinetica_adbc_tests::login();
+
+    let mut driver = KineticaDriver::default();
+
+    driver
+        .new_database_with_opts([
+            (OptionDatabase::Uri, OptionValue::String(url.to_string())),
+            (OptionDatabase::Username, OptionValue::String(user)),
+            (OptionDatabase::Password, OptionValue::String(password)),
+        ])
+        .expect("database")
+        .new_connection()
+        .expect("connection")
+}
+
+/// The headers of one request, by lower-cased name.
+type Headers = HashMap<String, String>;
+
+/// A relay in front of the instance under test that notes the headers of
+/// every request it passes on. Nothing the server answers shows what it was
+/// sent, so this is the only place a header can be read back.
+struct Relay {
+    /// Where to connect to go through it
+    url: String,
+    /// The headers of every request so far, in order
+    seen: Arc<Mutex<Vec<Headers>>>,
+}
+
+impl Relay {
+    /// Starts relaying to the instance `KI_URL` names, which has to be plain
+    /// HTTP: the relay reads the requests.
+    /// @return The relay, listening
+    fn start() -> Self {
+        let upstream = kinetica_adbc_tests::url();
+        let rest = upstream
+            .strip_prefix("http://")
+            .expect("the relay reads plain HTTP, so KI_URL must be http://");
+        let (authority, path) = match rest.find('/') {
+            Some(at) => (rest[..at].to_string(), rest[at..].to_string()),
+            None => (rest.to_string(), String::new()),
+        };
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
+        let port = listener.local_addr().expect("an address").port();
+        let url = format!("http://127.0.0.1:{port}{path}");
+
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let noted = seen.clone();
+
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(stream) = stream else { break };
+                let authority = authority.clone();
+                let noted = noted.clone();
+
+                std::thread::spawn(move || relay(stream, &authority, &noted));
+            }
+        });
+
+        Self { url, seen }
+    }
+
+    /// @return The headers of every request relayed so far
+    fn seen(&self) -> Vec<Headers> {
+        self.seen.lock().expect("the relay's notes").clone()
+    }
+}
+
+/// Reads one HTTP/1.1 message head off the stream.
+/// @return The first line and the headers by lower-cased name, or `None` at
+///         the end of the stream
+fn read_head(reader: &mut BufReader<TcpStream>) -> Option<(String, Headers)> {
+    let mut first = String::new();
+    if reader.read_line(&mut first).ok()? == 0 {
+        return None;
+    }
+
+    let mut headers = Headers::new();
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line).ok()? == 0 || line == "\r\n" {
+            break;
+        }
+        if let Some((name, value)) = line.split_once(':') {
+            headers.insert(name.trim().to_lowercase(), value.trim().to_string());
+        }
+    }
+
+    Some((first.trim_end().to_string(), headers))
+}
+
+/// Reads a message body of the length its headers give.
+/// @return The body
+fn read_body(reader: &mut BufReader<TcpStream>, headers: &Headers) -> Vec<u8> {
+    let length = headers
+        .get("content-length")
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0);
+    let mut body = vec![0; length];
+    reader.read_exact(&mut body).expect("the body");
+    body
+}
+
+/// Carries every request on one client stream to the upstream and its
+/// answer back, noting each request's headers. Returns when the client
+/// hangs up.
+fn relay(client: TcpStream, authority: &str, noted: &Mutex<Vec<Headers>>) {
+    let mut from_client = BufReader::new(client.try_clone().expect("the request can be read"));
+    let mut to_client = client;
+
+    let server = TcpStream::connect(authority).expect("the instance");
+    let mut from_server = BufReader::new(server.try_clone().expect("the answer can be read"));
+    let mut to_server = server;
+
+    while let Some((request, headers)) = read_head(&mut from_client) {
+        let body = read_body(&mut from_client, &headers);
+        noted
+            .lock()
+            .expect("the relay's notes")
+            .push(headers.clone());
+
+        // Forwarded as it came, but addressed to the instance.
+        let mut head = format!("{request}\r\nHost: {authority}\r\n");
+        for (name, value) in &headers {
+            if name != "host" {
+                head.push_str(&format!("{name}: {value}\r\n"));
+            }
+        }
+        head.push_str("\r\n");
+
+        if to_server.write_all(head.as_bytes()).is_err() || to_server.write_all(&body).is_err() {
+            break;
+        }
+
+        let Some((status, headers)) = read_head(&mut from_server) else {
+            break;
+        };
+        let body = read_body(&mut from_server, &headers);
+
+        let mut head = format!("{status}\r\n");
+        for (name, value) in &headers {
+            head.push_str(&format!("{name}: {value}\r\n"));
+        }
+        head.push_str("\r\n");
+
+        if to_client.write_all(head.as_bytes()).is_err() || to_client.write_all(&body).is_err() {
+            break;
+        }
+    }
 }
 
 /// @return A connection sharing the session the caller names
@@ -282,4 +445,48 @@ fn a_named_session_is_read_back() {
             .expect("the session id"),
         session_id
     );
+}
+
+#[test]
+#[cfg_attr(
+    not(kinetica_server),
+    ignore = "set KI_URL, KI_USER and KI_PWD to run against a Kinetica"
+)]
+fn every_connection_tells_a_load_balancer_which_it_is() {
+    // A load balancer keyed on the header keeps a connection on the server
+    // that holds its session; without it, the next request could go to a
+    // server that has never heard of the connection's #name tables.
+    let relay = Relay::start();
+
+    let mut a = connect_through(&relay.url);
+    assert_eq!(ints(&mut a, "SELECT 1"), vec![1]);
+
+    let seen = relay.seen();
+    assert!(!seen.is_empty(), "the connection went through the relay");
+
+    // Named, never shown: one of them is the login.
+    let value = |headers: &Headers| {
+        headers.get(AFFINITY_HEADER).cloned().unwrap_or_else(|| {
+            let mut names: Vec<_> = headers.keys().cloned().collect();
+            names.sort();
+            panic!("every request carries {AFFINITY_HEADER}; this one had {names:?}")
+        })
+    };
+    let first = value(&seen[0]);
+    uuid::Uuid::parse_str(&first).expect("the value is a UUID");
+    for headers in &seen {
+        assert_eq!(value(headers), first, "one value for the connection's life");
+    }
+
+    // Another connection is another value, or the balancer would put every
+    // connection on one server.
+    let mut b = connect_through(&relay.url);
+    assert_eq!(ints(&mut b, "SELECT 1"), vec![1]);
+
+    let later = relay.seen();
+    let second = value(later.last().expect("the second connection's requests"));
+    assert_ne!(second, first, "a value of each connection's own");
+
+    drop(a);
+    drop(b);
 }

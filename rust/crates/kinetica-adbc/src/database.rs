@@ -28,6 +28,7 @@ use crate::connection::KineticaConnection;
 use crate::context::{self, Context};
 use crate::error::{could_not, not_found, unsupported, unsupported_server};
 use crate::runtime;
+use crate::session;
 use crate::settings::{self, Settings};
 use crate::uri;
 
@@ -239,7 +240,11 @@ impl KineticaDatabase {
             // The release version, as `get_info` reports it: the build number
             // tells two builds of one release apart, which the debug log
             // needs and the server does not.
-            .set_client_info(Some(CLIENT_NAME), Some(crate::VERSION));
+            .set_client_info(Some(CLIENT_NAME), Some(crate::VERSION))
+            // On the options rather than the client, so that the first
+            // request carries it: a load balancer places a connection on
+            // the first request it sees.
+            .add_http_header(session::AFFINITY_HEADER, session::affinity_value());
 
         // Said after the three above, so that a caller naming a primary
         // cluster of its own is not overwritten by the address it started at.

@@ -16,7 +16,7 @@
 name = "kinetica-adbc"
 # SemVer: MAJOR.MINOR is the Kinetica version the driver works with, and the
 # patch counts the driver's own releases for it, as in VERSION
-version = "7.2.2"
+version = "7.2.3"
 edition = "2021"
 description = "Arrow ADBC driver for Kinetica"
 license = "Apache-2.0"
@@ -37,7 +37,7 @@ driver_exporter = ["dep:adbc_ffi"]
 [dependencies]
 # Every release of the Rust API for Kinetica 7.2 from the one with
 # RecordRetriever::get_columns_by_key_raw, and none for a later Kinetica
-gpudb-api = "~7.2.5"
+gpudb-api = "~7.2.6"
 
 adbc_core = "0.24"
 
@@ -81,6 +81,8 @@ jsonwebtoken = { version = "11", default-features = false, features = ["rust_cry
 # A token's own claims say who holds it and when it stops being good. Reading
 # them is a base64url decode; checking them is the issuing server's job.
 base64 = "0.22"
+# The value each connection sends a load balancer to be kept on one server
+uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
 env_logger = "0.11"

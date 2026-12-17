@@ -82,6 +82,10 @@ conn = dbapi.connect(
 )
 ```
 
+Every connection sends a `ksessionid` header with a value of its own.  A load
+balancer that keys on it keeps the connection's requests on one server, which
+is where its session and its `#name` temp tables are.
+
 Kinetica's own options are named `kinetica.*`; see [Options](#options).
 
 ## Feature & Type Support
@@ -200,7 +204,7 @@ boolean takes `true` or `false`.
   Set on the database.
 
 `kinetica.max_retries`
-: **Type:** integer. **Default:** `5`
+: **Type:** integer. **Default:** `3`
 
   How many times a request is sent again: one that failed on the wire, or one a cluster that is just back online refused while it was still starting.
 
